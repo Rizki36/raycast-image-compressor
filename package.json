@@ -1,0 +1,44 @@
+{
+  "$schema": "https://www.raycast.com/schemas/extension.json",
+  "name": "raycast-image-compressor",
+  "title": "Clipboard Image Compressor",
+  "description": "Compress screenshots and other clipboard images before pasting them into the active app.",
+  "icon": "extension-icon.png",
+  "author": "shiro",
+  "license": "MIT",
+  "private": true,
+  "version": "1.0.0",
+  "platforms": [
+    "macOS"
+  ],
+  "categories": [
+    "Media",
+    "Productivity"
+  ],
+  "commands": [
+    {
+      "name": "compress-clipboard-image",
+      "title": "Compress Clipboard Image",
+      "description": "Choose a compression preset, preview the file size, and paste the image.",
+      "mode": "view"
+    }
+  ],
+  "scripts": {
+    "native": "swiftc -O -module-cache-path .cache/swift native/Compressor.swift native/main.swift -o assets/image-helper",
+    "dev": "npm run native && ray develop",
+    "build": "npm run native && ray build -e dist -o dist",
+    "lint": "eslint src && prettier --check src && tsc --noEmit",
+    "test": "mkdir -p .cache && swiftc -module-cache-path .cache/swift native/Compressor.swift tests/main.swift -o .cache/compressor-tests && .cache/compressor-tests"
+  },
+  "dependencies": {
+    "@raycast/api": "^2.14.1"
+  },
+  "devDependencies": {
+    "@raycast/eslint-config": "^2.2.0",
+    "@types/node": "^22.20.7",
+    "@types/react": "^19.3.3",
+    "eslint": "^9.39.5",
+    "prettier": "^3.10.1",
+    "typescript": "^5.9.3"
+  }
+}

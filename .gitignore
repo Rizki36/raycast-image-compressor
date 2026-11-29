@@ -1,0 +1,6 @@
+node_modules/
+dist/
+.cache/
+assets/image-helper
+raycast-env.d.ts
+.DS_Store
