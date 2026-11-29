@@ -7,8 +7,8 @@ func reply<T: Encodable>(_ value: T) throws {
     FileHandle.standardOutput.write(line)
 }
 
-func session() throws {
-    guard let source = try clipboardImage(.general) else {
+func session(source: Data?) throws {
+    guard let source else {
         try reply(Preview(bytes: 0, variants: []))
         return
     }
@@ -17,6 +17,22 @@ func session() throws {
     // EOF (Escape or command unload) discards all image data without touching the clipboard.
     guard let id = readLine(), let image = images.first(where: { $0.info.id == id }) else { return }
     try reply(copyImage(image, to: .general))
+}
+
+func watchScreenshot() throws {
+    let directory = screenshotDirectory()
+    let deadline = ProcessInfo.processInfo.systemUptime + 8
+    var previous: Screenshot?
+    while true {
+        let screenshot = try latestScreenshot(in: directory)
+        if screenshot != previous {
+            try reply(screenshot)
+            previous = screenshot
+        }
+        let delay = min(0.5, deadline - ProcessInfo.processInfo.systemUptime)
+        guard delay > 0 else { return }
+        Thread.sleep(forTimeInterval: delay)
+    }
 }
 
 func paste(targetPath: String, revision: Int) throws {
@@ -48,7 +64,11 @@ func paste(targetPath: String, revision: Int) throws {
 do {
     let args = CommandLine.arguments
     if args.count == 2 && args[1] == "preview" {
-        try session()
+        try session(source: clipboardImage(.general))
+    } else if args.count == 4 && args[1] == "preview" && args[2] == "screenshot" {
+        try session(source: Data(contentsOf: URL(fileURLWithPath: args[3])))
+    } else if args.count == 2 && args[1] == "watch-screenshot" {
+        try watchScreenshot()
     } else if args.count == 4 && args[1] == "paste", let revision = Int(args[3]) {
         try paste(targetPath: args[2], revision: revision)
     } else {

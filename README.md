@@ -1,6 +1,8 @@
 # Clipboard Image Compressor
 
-Copy a screenshot with ⌃⇧⌘4, or copy one PNG or JPEG file in Finder. Place the cursor in the app where you want to paste, open **Compress Clipboard Image** in Raycast, choose a preset with the arrow keys, and press **Enter**. The image stays on the clipboard so you can paste it again with ⌘V. Press **Esc** to cancel.
+Take a screenshot with ⇧⌘4, place the cursor in the app where you want to paste, and open **Compress Clipboard Image** in Raycast. **Latest Screenshot** shows the newest macOS screenshot from the last 5 minutes. The command looks in the **Save to** folder set under ⇧⌘5 → **Options** (Desktop by default). If the floating thumbnail is still visible, the screenshot appears after macOS saves the file.
+
+If you copy a screenshot with ⌃⇧⌘4 or copy one PNG or JPEG file in Finder, use **Clipboard Image**. Choose a preset from either section with the arrow keys and press **Enter** to paste. The result stays on the clipboard so you can paste it again with ⌘V. Press **Esc** to cancel.
 
 | Preset | JPEG quality | Dimensions |
 | --- | --- | --- |
@@ -29,5 +31,5 @@ npm test
 npm run build
 ```
 
-The tests use a private pasteboard. The standalone build is saved in `dist/`.
+The tests use temporary screenshot files and a private pasteboard. The standalone build is saved in `dist/`.
 # raycast-image-compressor

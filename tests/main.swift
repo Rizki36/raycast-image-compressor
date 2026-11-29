@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import ImageIO
 import UniformTypeIdentifiers
 
@@ -31,8 +32,50 @@ func fixture(_ width: Int, _ height: Int) -> Data {
     return buffer as Data
 }
 
+func testScreenshots(_ png: Data) throws {
+    let files = FileManager.default
+    let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    let custom = directory.appendingPathComponent("My Screenshots", isDirectory: true)
+    try files.createDirectory(at: custom, withIntermediateDirectories: true)
+    defer { try? files.removeItem(at: directory) }
+
+    let now = Date()
+    let marker = try PropertyListSerialization.data(fromPropertyList: true, format: .binary, options: 0)
+    func write(_ name: String, secondsAgo: TimeInterval, data: Data = png, tagged: Bool = true) throws -> URL {
+        let url = custom.appendingPathComponent(name)
+        try data.write(to: url)
+        try files.setAttributes([.creationDate: now.addingTimeInterval(-secondsAgo)], ofItemAtPath: url.path)
+        if tagged {
+            let result = marker.withUnsafeBytes {
+                setxattr(url.path, "com.apple.metadata:kMDItemIsScreenCapture", $0.baseAddress, $0.count, 0, 0)
+            }
+            try expect(result == 0, "write screenshot marker")
+        }
+        return url
+    }
+
+    try expect(screenshotDirectory(location: nil).lastPathComponent == "Desktop", "default screenshot folder")
+    let selected = screenshotDirectory(location: custom.path)
+    try expect(selected.path == custom.path, "custom screenshot folder")
+    func latestFileName() throws -> String? {
+        try latestScreenshot(in: selected, now: now).map { URL(fileURLWithPath: $0.path).lastPathComponent }
+    }
+    _ = try write("Old Screenshot.png", secondsAgo: 301)
+    _ = try write("Screenshot.png", secondsAgo: 1, tagged: false)
+    _ = try write("Unreadable PNG.png", secondsAgo: 2, data: Data("invalid".utf8))
+    try expect(try latestFileName() == nil, "skip stale, ordinary, and unreadable files")
+    let boundary = try write("Boundary.png", secondsAgo: 299)
+    try expect(try latestFileName() == boundary.lastPathComponent, "include screenshot just inside five minutes")
+    let recent = try write("Renamed Image.png", secondsAgo: 3)
+    _ = try write("Older but also recent.png", secondsAgo: 60)
+    try expect(try latestFileName() == recent.lastPathComponent, "choose the newest tagged screenshot by creation date")
+    try expect(try latestScreenshot(in: directory, now: now) == nil, "look only in the selected folder")
+    print("PASS: default and custom screenshot folders, five-minute cutoff, newest tagged image, unusable files")
+}
+
 do {
     let png = fixture(2048, 1024)
+    try testScreenshots(png)
     let variants = try compress(png)
     try expect(variants.map(\.info.id) == ["balanced", "high", "small"], "default and order")
     for image in variants {

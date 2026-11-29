@@ -12,7 +12,7 @@ import {
   Toast,
 } from "@raycast/api";
 import { execFile, spawn } from "node:child_process";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { createInterface } from "node:readline";
 import { promisify } from "node:util";
 import { useEffect, useRef, useState } from "react";
@@ -32,6 +32,17 @@ type Variant = {
   bytes: number;
 };
 type Preview = { bytes: number; variants: Variant[] };
+type Screenshot = { path: string; capturedAt: number };
+type ImageSource = {
+  status: "ready";
+  session: ReturnType<typeof startSession>;
+  preview: Preview;
+  screenshot?: Screenshot;
+};
+type SourceState =
+  | ImageSource
+  | { status: "loading" | "empty" }
+  | { status: "error"; message: string };
 
 const byteCount = new Intl.NumberFormat("en-US", {
   style: "unit",
@@ -50,8 +61,10 @@ function size(bytes: number) {
   );
 }
 
-function startSession() {
-  const child = spawn(helper, ["preview"]);
+const stoppedMessage = "The image helper stopped. Reopen the command.";
+
+function startHelper(args: string[]) {
+  const child = spawn(helper, args);
   const lines = createInterface({ input: child.stdout })[
     Symbol.asyncIterator
   ]();
@@ -62,68 +75,142 @@ function startSession() {
   child.stdin.on("error", (error) => {
     failure = error.message;
   });
-  const ended = new Promise<void>((resolve) => {
+  const ended = new Promise<number | null>((resolve) => {
     child.on("error", (error) => {
       failure = error.message;
     });
-    child.once("close", () => resolve());
+    child.once("close", resolve);
   });
+  return {
+    async nextLine() {
+      const line = await lines.next();
+      if (!line.done) return line.value;
+      if ((await ended) !== 0)
+        throw new Error(failure.trim() || stoppedMessage);
+    },
+    write: (input: string) => child.stdin.end(input + "\n"),
+    dispose: () => child.kill(),
+  };
+}
+
+function startSession(screenshot?: Screenshot) {
+  const process = startHelper(
+    screenshot ? ["preview", "screenshot", screenshot.path] : ["preview"],
+  );
   async function next<T>(): Promise<T> {
-    const line = await lines.next();
-    if (line.done) {
-      await ended;
-      throw new Error(
-        failure.trim() || "The image helper stopped. Reopen the command.",
-      );
-    }
-    return JSON.parse(line.value) as T;
+    const line = await process.nextLine();
+    if (line === undefined) throw new Error(stoppedMessage);
+    return JSON.parse(line) as T;
   }
   return {
     preview: next<Preview>(),
     async copy(id: Variant["id"]) {
-      child.stdin.end(id + "\n");
+      process.write(id);
       return next<number>();
     },
-    dispose: () => {
-      child.kill();
-    },
+    dispose: process.dispose,
   };
 }
 
 export default function CompressClipboardImage() {
-  const session = useRef<ReturnType<typeof startSession> | null>(null);
   const target = useRef<Promise<string | undefined> | null>(null);
   const pending = useRef(false);
-  const [preview, setPreview] = useState<Preview>();
-  const [error, setError] = useState("");
+  const [clipboard, setClipboard] = useState<SourceState>({
+    status: "loading",
+  });
+  const [screenshot, setScreenshot] = useState<SourceState>({
+    status: "loading",
+  });
 
   useEffect(() => {
     let active = true;
     target.current = getFrontmostApplication()
       .then((app) => app.path)
       .catch(() => undefined);
-    const current = startSession();
-    session.current = current;
-    current.preview
-      .then((value) => {
-        if (active) setPreview(value);
+    const clipboardSession = startSession();
+    clipboardSession.preview
+      .then((preview) => {
+        if (active) {
+          setClipboard(
+            preview.variants.length
+              ? { status: "ready", preview, session: clipboardSession }
+              : { status: "empty" },
+          );
+        }
       })
       .catch((reason: Error) => {
-        if (active) setError(reason.message);
+        if (active) setClipboard({ status: "error", message: reason.message });
       });
+
+    const watcher = startHelper(["watch-screenshot"]);
+    let displayedSession: ReturnType<typeof startSession> | undefined;
+    let loadingSession: ReturnType<typeof startSession> | undefined;
+    function screenshotError(reason: unknown) {
+      if (active) {
+        const message =
+          reason instanceof Error ? reason.message : stoppedMessage;
+        setScreenshot((source) =>
+          source.status === "ready" ? source : { status: "error", message },
+        );
+      }
+    }
+    async function loadScreenshots() {
+      for (
+        let line = await watcher.nextLine();
+        active && line !== undefined;
+        line = await watcher.nextLine()
+      ) {
+        if (pending.current) continue;
+        const screenshot = JSON.parse(line) as Screenshot | null;
+        if (!screenshot) {
+          displayedSession?.dispose();
+          displayedSession = undefined;
+          setScreenshot({ status: "empty" });
+          continue;
+        }
+
+        const session = startSession(screenshot);
+        loadingSession = session;
+        try {
+          const preview = await session.preview;
+          if (active && !pending.current) {
+            displayedSession?.dispose();
+            displayedSession = session;
+            setScreenshot({ status: "ready", preview, session, screenshot });
+          } else {
+            session.dispose();
+          }
+        } catch (reason) {
+          session.dispose();
+          screenshotError(reason);
+        } finally {
+          loadingSession = undefined;
+        }
+      }
+      if (active) {
+        setScreenshot((source) =>
+          source.status === "loading" ? { status: "empty" } : source,
+        );
+      }
+    }
+    void loadScreenshots().catch(screenshotError);
+
     return () => {
       active = false;
-      current.dispose();
+      watcher.dispose();
+      clipboardSession.dispose();
+      displayedSession?.dispose();
+      loadingSession?.dispose();
     };
   }, []);
 
-  async function select(variant: Variant) {
-    if (!session.current || pending.current) return;
+  async function select(source: ImageSource, variant: Variant) {
+    if (pending.current) return;
     pending.current = true;
     let copied = false;
     try {
       const path = await target.current;
-      const revision = await session.current.copy(variant.id);
+      const revision = await source.session.copy(variant.id);
       copied = true;
       await closeMainWindow({ popToRootType: PopToRootType.Suspended });
       if (path)
@@ -146,7 +233,12 @@ export default function CompressClipboardImage() {
       } else {
         const message =
           reason instanceof Error ? reason.message : "Reopen the command.";
-        setError(message);
+        const setSource = source.screenshot ? setScreenshot : setClipboard;
+        setSource((current) =>
+          current.status === "ready" && current.session === source.session
+            ? { status: "error", message }
+            : current,
+        );
         await showToast({
           style: Toast.Style.Failure,
           title: "Could Not Copy Image",
@@ -158,48 +250,67 @@ export default function CompressClipboardImage() {
     }
   }
 
+  const sources = [screenshot, clipboard];
+  const images = sources.filter((source) => source.status === "ready");
+  const isLoading = sources.some((source) => source.status === "loading");
+  const error = sources.find((source) => source.status === "error")?.message;
+
   return (
     <List
-      isLoading={!preview && !error}
+      isLoading={isLoading}
       searchBarPlaceholder="Choose a compression preset…"
     >
-      {error ? (
+      {images.map((source) => {
+        const capture = source.screenshot;
+        const id = capture
+          ? `${capture.path}:${capture.capturedAt}`
+          : "clipboard";
+        const title = capture ? "Latest Screenshot" : "Clipboard Image";
+        const fileName = capture ? `${basename(capture.path)} · ` : "";
+        return (
+          <List.Section
+            key={id}
+            title={title}
+            subtitle={`${fileName}${size(source.preview.bytes)}`}
+          >
+            {source.preview.variants.map((variant) => (
+              <List.Item
+                key={variant.id}
+                id={`${id}:${variant.id}`}
+                title={presets[variant.id].title}
+                icon={presets[variant.id].icon}
+                subtitle={`${variant.original ? "Use original image" : presets[variant.id].detail} · ${variant.format} · ${variant.width} × ${variant.height}`}
+                accessories={[
+                  {
+                    text: size(variant.bytes),
+                    tooltip: byteCount.format(variant.bytes),
+                  },
+                ]}
+                actions={
+                  <ActionPanel>
+                    <Action
+                      title="Paste Image"
+                      icon={Icon.Clipboard}
+                      onAction={() => select(source, variant)}
+                    />
+                  </ActionPanel>
+                }
+              />
+            ))}
+          </List.Section>
+        );
+      })}
+      {!images.length && !isLoading && error ? (
         <List.EmptyView
           icon={Icon.ExclamationMark}
           title="Could Not Process Image"
           description={error}
         />
-      ) : preview?.variants.length ? (
-        <List.Section title={`Original image · ${size(preview.bytes)}`}>
-          {preview.variants.map((variant) => (
-            <List.Item
-              key={variant.id}
-              title={presets[variant.id].title}
-              icon={presets[variant.id].icon}
-              subtitle={`${variant.original ? "Use original image" : presets[variant.id].detail} · ${variant.format} · ${variant.width} × ${variant.height}`}
-              accessories={[
-                {
-                  text: size(variant.bytes),
-                  tooltip: byteCount.format(variant.bytes),
-                },
-              ]}
-              actions={
-                <ActionPanel>
-                  <Action
-                    title="Paste Image"
-                    icon={Icon.Clipboard}
-                    onAction={() => select(variant)}
-                  />
-                </ActionPanel>
-              }
-            />
-          ))}
-        </List.Section>
-      ) : preview ? (
+      ) : !images.length && !isLoading ? (
         <List.EmptyView
           icon={Icon.Image}
-          title="Copy an Image First"
-          description="Press ⌃⇧⌘4 to copy a screenshot, or copy one PNG or JPEG file in Finder. Then reopen this command."
+          title="No Recent Screenshot or Clipboard Image"
+          description="Take a screenshot with ⇧⌘4 or copy an image, then reopen this command. Screenshots from the last 5 minutes are checked in the Save to folder under ⇧⌘5 → Options."
         />
       ) : null}
     </List>
